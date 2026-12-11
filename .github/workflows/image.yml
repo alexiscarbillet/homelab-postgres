@@ -1,0 +1,101 @@
+# Builds ghcr.io/alexiscarbillet/homelab-postgres:sha-<commit> (the tag form homelab-gitops's
+# admission policy accepts in the apps namespace). Pushed only from main, and never over an
+# existing tag.
+#
+# Every run (and weekly, because new CVEs appear without a commit): build, smoke test (initdb,
+# server start as uid 70, pg_dump present, no gosu), Trivy scan (HIGH/CRITICAL with a fix fails).
+# Plain docker commands, no docker/* actions: fewer third-party pins.
+name: image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "47 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/alexiscarbillet/homelab-postgres
+  TRIVY_VERSION: 0.77.0
+  TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag from the commit
+        id: tag
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "bad sha: '$SHA'"; exit 1; }
+          echo "tag=sha-${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: docker build --pull --tag "${IMAGE}:${TAG}" .
+
+      - name: Smoke test
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          docker run -d --name pg --user 70:70 -e POSTGRES_PASSWORD=smoke "${IMAGE}:${TAG}"
+          # initdb's temporary server and the real one each log "ready to accept connections".
+          for _ in $(seq 60); do
+            [ "$(docker logs pg 2>&1 | grep -c 'ready to accept connections')" -ge 2 ] && break
+            sleep 1
+          done
+          docker logs pg 2>&1 | tail -5
+          docker exec pg psql -U postgres -tAc 'select version()'
+          docker exec pg sh -euc '
+            [ "$(id -u)" = 70 ]
+            command -v pg_dump pg_isready
+            # not "! command -v gosu": set -e ignores a negated command
+            if command -v gosu; then echo "gosu is still there"; exit 1; fi
+            [ ! -e /usr/local/bin/gosu ]'
+          docker rm -f pg
+
+      - name: Install trivy
+        run: |
+          curl -fsSLo /tmp/trivy.tgz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy
+
+      - name: Trivy
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          trivy image --ignore-unfixed --no-progress "${IMAGE}:${TAG}"
+          trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "${IMAGE}:${TAG}"
+
+      - name: Push (new tag only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          if docker manifest inspect "${IMAGE}:${TAG}" >/dev/null 2>&1; then
+            echo "${IMAGE}:${TAG} already published: not overwritten"
+          else
+            docker push "${IMAGE}:${TAG}"
+          fi
+          docker logout ghcr.io

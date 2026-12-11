@@ -1,0 +1,19 @@
+# Weekly base-image digest and Actions updates, 7 days after a release. A merged base-image PR is a
+# new commit, so it publishes a new sha-<commit> tag: then set image.tag in homelab-gitops
+# charts/postgres/values.yaml.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
