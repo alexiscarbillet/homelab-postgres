@@ -33,6 +33,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -86,6 +88,7 @@ jobs:
           trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "${IMAGE}:${TAG}"
 
       - name: Push (new tag only)
+        id: push
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -97,5 +100,18 @@ jobs:
             echo "${IMAGE}:${TAG} already published: not overwritten"
           else
             docker push "${IMAGE}:${TAG}"
+            digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${TAG}")"
+            echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
           fi
-          docker logout ghcr.io
+
+      # Proof that this repository built the image (homelab-gitops checks it before deploying).
+      - uses: actions/attest-build-provenance@v4.2.2
+        if: steps.push.outputs.digest != ''
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
