@@ -10,7 +10,7 @@
 # Updates: Dependabot bumps the digest below (7 days after a new build). Each commit on main is
 # built, smoke-tested, scanned and pushed as ghcr.io/alexiscarbillet/homelab-postgres:sha-<commit>
 # by .github/workflows/image.yml; then set image.tag in homelab-gitops charts/postgres/values.yaml.
-FROM postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+FROM postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
 
 # apk upgrade: Alpine patch releases (same ABI) between two upstream builds.
 RUN apk upgrade --no-cache \
